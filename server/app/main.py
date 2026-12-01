@@ -45,6 +45,68 @@ async def call_llm():
 def read_root():
     return {"Hello": "World"}
 
+# Endpoint 1: A simple message-echo pipeline for testing
+@app.websocket("/ws/echo")
+async def websocket_echo_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    try:
+        while True:
+            data = await websocket.receive_text()
+            await websocket.send_text(f"Echo: {data}")
+    except WebSocketDisconnect:
+        print("Echo client disconnected")
+
+# Endpoint 2: A simple record pipeline for testing
+@app.websocket("/ws/record")
+async def websocket_byte_echo_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    # An in-memory binary stream to aggregate incoming audio data
+    audio_buffer = io.BytesIO()
+    try:
+        while True:
+             # Receive data from Atom Echo
+            message = await websocket.receive()
+
+            binary_data = None
+            text_data = None
+
+            if message.get("type") == "websocket.receive":
+                # Extract payload safely
+                binary_data = message.get("bytes")
+                text_data = message.get("text")
+
+            # Raw binary audio chunks
+            if binary_data is not None:
+                audio_buffer.write(binary_data)
+
+                await websocket.send_text(
+                    f"Processed ({len(binary_data)} bytes of audio data on server)"
+                )
+            elif text_data is not None:
+                # Force a flush of whatever is left in memory
+                final_audio_payload = audio_buffer.getvalue()
+
+                await websocket.send_text(
+                    f"final_audio_playload length: {len(final_audio_payload)}"
+                )
+
+                print(f"Total audio bytes received: {len(final_audio_payload)}")
+                print(f"Expected duration: {len(final_audio_payload) / 2 / 16000:.2f} seconds")
+
+                if len(final_audio_payload) > 0:
+                    with wave.open("voice_audio.wav", "wb") as w:
+                        w.setnchannels(1)       # mono
+                        w.setsampwidth(2)       # 16-bit samples = 2 bytes
+                        w.setframerate(16000)   # must match your firmware's sample rate
+                        w.writeframes(final_audio_payload)
+
+                    # Clear and reset the state instantly for the next interaction
+                    audio_buffer = io.BytesIO()
+    except WebSocketDisconnect:
+        print("Echo client disconnected")
+    finally:
+        audio_buffer.close()
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
@@ -90,11 +152,11 @@ async def websocket_endpoint(websocket: WebSocket):
 
                 if len(final_audio_payload) > 0:
                     # --- INTEGRATE YOUR AI PIPELINE HERE ---
-                    # with wave.open("voice_audio.wav", "wb") as w:
-                    #     w.setnchannels(1)       # mono
-                    #     w.setsampwidth(2)       # 16-bit samples = 2 bytes
-                    #     w.setframerate(16000)   # must match your firmware's sample rate
-                    #     w.writeframes(final_audio_payload)
+                    with wave.open("voice_audio.wav", "wb") as w:
+                        w.setnchannels(1)       # mono
+                        w.setsampwidth(2)       # 16-bit samples = 2 bytes
+                        w.setframerate(16000)   # must match your firmware's sample rate
+                        w.writeframes(final_audio_payload)
                     bio = io.BytesIO()
                     with wave.open(bio, "wb") as w:
                         w.setnchannels(1)       # mono

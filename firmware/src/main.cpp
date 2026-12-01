@@ -2,7 +2,7 @@
 #include <M5Unified.h>
 #include <FastLED.h>
 #include <WiFi.h>
-#include <ArduinoWebsockets.h>
+#include <WebSocketsClient.h>
 #include "freertos/ringbuf.h"
 #include "secrets.h"
 
@@ -16,25 +16,24 @@ CRGB leds[NUM_LEDS];
 
 const char *WIFI_SSID = SECRET_SSID;
 const char *WIFI_PASSWORD = SECRET_PASS;
-const char *SERVER_URL = SECRET_URL;
+const char *WS_SERVER_HOST = SECRET_HOST;
+uint16_t WS_SERVER_PORT = SECRET_PORT;
+const char *WS_SERVER_URL = SECRET_URL;
 
-using namespace websockets;
-WebsocketsClient client;
+WebSocketsClient ws_client;
 
 // ─── Audio constants ───────────────────────────────────────────────────────────
 #define SAMPLE_RATE          16000
-#define NUM_SAMPLES_RECORD   128                                // Samples per I2S DMA block
-#define WS_BUFFER_SAMPLES    2048                               // Samples per outbound WebSocket send
-#define WS_BUFFER_SIZE       (WS_BUFFER_SAMPLES * sizeof(int16_t))
 #define AUDIO_CHUNK_SIZE     2048                               // Bytes per inbound playback chunk
 
-// ─── Recording: double-buffer ──────────────────────────────────────────────────
-#define NUM_WS_BUFFERS 2
-int16_t ws_buffer[NUM_WS_BUFFERS][WS_BUFFER_SAMPLES];
-int     active_buf       = 0;
-size_t  recorded_samples = 0;
-static int pending_buf = -1;   // full buffer waiting for its last records to land
-static int since_full  = 0;
+// ─── Recording ──────────────────────────────────────────────────
+#define NUM_REC_BUFFS 3
+#define REC_BUFF_SIZE 1600                                // Size of record buffer in audio samples
+//#define SAMPLE_RECORD_LENGTH 1600                         // Number of samples to copy into record buffer from I2S DMA buffers
+
+static int16_t recordBuffer[NUM_REC_BUFFS][REC_BUFF_SIZE];
+int activeBuffer = 0;
+int calls = 0;
 
 // ─── Playback: FreeRTOS No-Split ring buffer ───────────────────────────────────
 // Holds 4 chunks of AUDIO_CHUNK_SIZE bytes each.
@@ -77,14 +76,14 @@ void enableSpeaker()
 // ─── WebSocket callback ────────────────────────────────────────────────────────
 // Runs inside client.poll() — must return quickly.
 // Only responsibility: push raw bytes into the ring buffer.
-void onMessageCallback(WebsocketsMessage message)
+void ws_event_callback(WStype_t type, uint8_t * payload, size_t length)
 {
-    if (message.isBinary())
+    if (type == WStype_BIN)
     {
-        const uint8_t *rawData   = (const uint8_t *)message.c_str();
-        size_t         totalBytes = message.length();
+        const uint8_t *rawData   = payload;
+        size_t         totalBytes = length;
 
-        Serial.printf("[RX] %d bytes from server\n", totalBytes);
+        // Serial.printf("[RX] %d bytes from server\n", totalBytes);
 
         // Enable speaker on first chunk of a new response
         enableSpeaker();
@@ -97,9 +96,9 @@ void onMessageCallback(WebsocketsMessage message)
             Serial.println("[WARN] Playback ring buffer full — chunk dropped!");
         }
     }
-    else if (message.isText())
+    else if (type == WStype_TEXT)
     {
-        String msg = message.data();
+        String msg = String((char *)payload);
         if (msg == "PLAYBACK_DONE")
         {
             Serial.println("[INFO] Server finished streaming.");
@@ -108,7 +107,7 @@ void onMessageCallback(WebsocketsMessage message)
         }
         else
         {
-            Serial.printf("[MSG] %s\n", msg.c_str());
+            // Serial.printf("[MSG] %s\n", msg.c_str());
         }
     }
 }
@@ -140,15 +139,19 @@ void setup()
         delay(500);
         Serial.print(".");
     }
+    WiFi.setSleep(false); // so connection doesn't sleep leading to long sends after long idle session
+
     Serial.printf("\nConnected: %s\n", WiFi.localIP().toString().c_str());
 
-    client.onMessage(onMessageCallback);
+    ws_client.onEvent(ws_event_callback);
 
     Serial.println("Connecting to WebSocket server...");
-    if (client.connect(SERVER_URL))
-        Serial.println("WebSocket connected!");
-    else
-        Serial.println("[ERROR] WebSocket connection failed.");
+
+    ws_client.begin(WS_SERVER_HOST, WS_SERVER_PORT, WS_SERVER_URL);
+
+    // try every 5000 ms again if connection has failed
+    // idk if this happens every time connection disconnects or just initially
+    ws_client.setReconnectInterval(5000);
 
     leds[0] = CRGB::Red;
     FastLED.show();
@@ -158,11 +161,8 @@ void setup()
 // ─── Loop ─────────────────────────────────────────────────────────────────────
 void loop()
 {
+    ws_client.loop();
     M5.update();
-
-    // Keep WebSocket alive and drain TCP receive buffer
-    if (client.available())
-        client.poll();
 
     // ── Playback: feed ring buffer → speaker ──────────────────────────────────
     // Only attempt if speaker is initialised and not currently playing a chunk.
@@ -210,24 +210,20 @@ void loop()
 
     if (M5.BtnA.isPressed())
     {
-        if (M5.Mic.record(&ws_buffer[active_buf][recorded_samples], NUM_SAMPLES_RECORD))
-        {
-            recorded_samples += NUM_SAMPLES_RECORD;
+        if (calls >= 1 && M5.Mic.isRecording() == 0) {
+            Serial.println("[MIC] queue empty: samples lost");
+            Serial.printf("[MIC] millisecond time: %d\n", millis());
+            Serial.printf("[MIC] call number: %d \n", calls);
+        }
+        if (M5.Mic.record(&recordBuffer[activeBuffer][0], REC_BUFF_SIZE)) {
+            activeBuffer = (activeBuffer + 1) % 3;
 
-            // two records queued after it => pending buffer is fully filled
-            if (pending_buf >= 0 && ++since_full >= 2)
-            {
-                client.sendBinary((char *)ws_buffer[pending_buf],
-                                WS_BUFFER_SAMPLES * sizeof(int16_t));
-                pending_buf = -1;
-            }
-
-            if (recorded_samples >= WS_BUFFER_SAMPLES)
-            {
-                pending_buf = active_buf;
-                since_full  = 0;
-                active_buf  = 1 - active_buf;
-                recorded_samples = 0;
+            if (++calls >= 3) {
+                // around the send
+                uint32_t t0 = millis();
+                ws_client.sendBIN((uint8_t *)recordBuffer[activeBuffer], REC_BUFF_SIZE * sizeof(int16_t));
+                uint32_t dt = millis() - t0;
+                if (dt > 50) Serial.printf("[WS] slow send: %u ms\n", dt);
             }
         }
     }
@@ -240,18 +236,16 @@ void loop()
 
         while (M5.Mic.isRecording()) vTaskDelay(1);  // let queued records finish
 
-        if (pending_buf >= 0)
+        // Requests registered but not yet sent: the last min(calls, 2), oldest first
+        int unsent = (calls < 2) ? calls : 2;
+        for (int i = 0; i < unsent; i++)
         {
-            client.sendBinary((char *)ws_buffer[pending_buf],
-                            WS_BUFFER_SAMPLES * sizeof(int16_t));
-            pending_buf = -1;
+            int idx = (activeBuffer - unsent + i + 3) % 3;
+            ws_client.sendBIN((uint8_t *)recordBuffer[idx],
+                            REC_BUFF_SIZE * sizeof(int16_t));
         }
-        if (recorded_samples > 0)
-        {
-            client.sendBinary((char *)ws_buffer[active_buf],
-                            recorded_samples * sizeof(int16_t));
-            recorded_samples = 0;
-        }
-        client.send("STOP_STREAM");
+        calls = 0;
+        activeBuffer = 0;
+        ws_client.sendTXT("STOP_STREAM");
     }
 }
