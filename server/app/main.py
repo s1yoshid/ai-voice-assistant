@@ -157,43 +157,43 @@ async def websocket_endpoint(websocket: WebSocket):
                         w.setsampwidth(2)       # 16-bit samples = 2 bytes
                         w.setframerate(16000)   # must match your firmware's sample rate
                         w.writeframes(final_audio_payload)
-                    bio = io.BytesIO()
-                    with wave.open(bio, "wb") as w:
-                        w.setnchannels(1)       # mono
-                        w.setsampwidth(2)       # 16-bit samples = 2 bytes
-                        w.setframerate(16000)   # must match your firmware's sample rate
-                        w.writeframes(final_audio_payload)
-                    try:
-                        r = await stt.audio.transcriptions.create(
-                            model="whisper-1",                               # required by the SDK, ignored by whisper.cpp
-                            file=("audio.wav", bio.getvalue(), "audio/wav"),
-                            response_format="text",                          # returns a plain str; "json" gives an object with .text
-                            temperature=0,
-                        )
+                #     bio = io.BytesIO()
+                #     with wave.open(bio, "wb") as w:
+                #         w.setnchannels(1)       # mono
+                #         w.setsampwidth(2)       # 16-bit samples = 2 bytes
+                #         w.setframerate(16000)   # must match your firmware's sample rate
+                #         w.writeframes(final_audio_payload)
+                #     try:
+                #         r = await stt.audio.transcriptions.create(
+                #             model="whisper-1",                               # required by the SDK, ignored by whisper.cpp
+                #             file=("audio.wav", bio.getvalue(), "audio/wav"),
+                #             response_format="text",                          # returns a plain str; "json" gives an object with .text
+                #             temperature=0,
+                #         )
 
-                        print(r.strip())
-                    except Exception as e:
-                        logging.exception("STT call failed")
+                #         print(r.strip())
+                #     except Exception as e:
+                #         logging.exception("STT call failed")
 
-                    try:
-                        response = await client.responses.create(
-                            model= f"{settings.llm_model}",
-                            input=f"{r.strip()}"
-                        )
-                        print(response.output_text)
-                    except Exception as e:
-                        logging.exception("LLM call failed")
+                #     try:
+                #         response = await client.responses.create(
+                #             model= f"{settings.llm_model}",
+                #             input=f"{r.strip()}"
+                #         )
+                #         print(response.output_text)
+                #     except Exception as e:
+                #         logging.exception("LLM call failed")
                     
-                    for i in range(0, len(final_audio_payload), TARGET_CHUNK_SIZE):
-                        chunk = final_audio_payload[i:i + TARGET_CHUNK_SIZE]
+                #     for i in range(0, len(final_audio_payload), TARGET_CHUNK_SIZE):
+                #         chunk = final_audio_payload[i:i + TARGET_CHUNK_SIZE]
 
-                        print(f"Sending back {len(chunk)} bytes of data")
+                #         print(f"Sending back {len(chunk)} bytes of data")
         
-                        # Send the raw chunk as a binary WebSocket frame
-                        await websocket.send_bytes(chunk)
+                #         # Send the raw chunk as a binary WebSocket frame
+                #         await websocket.send_bytes(chunk)
                         
-                        # Idk if we need this
-                        await asyncio.sleep(0.072)
+                #         # Idk if we need this
+                #         await asyncio.sleep(0.072)
                     
                     await websocket.send_text("PLAYBACK_DONE")
                     
