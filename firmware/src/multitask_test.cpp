@@ -129,8 +129,8 @@ void networkTask(void *parameter) {
 				
 				// send item from ring buffer to server over websocket
 				uint32_t t0 = millis();
-				static uint32_t sent = 0;
-				if (++sent == 50) vTaskDelay(pdMS_TO_TICKS(800));
+				// static uint32_t sent = 0; // artificial 800 ms stall for websocket used during testing
+				//if (++sent == 50) vTaskDelay(pdMS_TO_TICKS(800));
 				bool status = ws_client.sendBIN((uint8_t *)item, item_size);
 				uint32_t dt = millis() - t0;
                 if (dt > 50) Serial.printf("[WS] slow send: %u ms\n", dt);
