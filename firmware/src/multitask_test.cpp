@@ -227,9 +227,9 @@ void setup() {
         printf("Failed to create ring buffer\n");
     }
 
-    xTaskCreate(networkTask, "networkTask", 1024  * 6, NULL, 2, NULL);
+    xTaskCreate(networkTask, "networkTask", 1024  * 5, NULL, 2, NULL);
 
-	xTaskCreate(recordTask, "recordTask", 1024  * 6, NULL, 3, NULL);
+	xTaskCreate(recordTask, "recordTask", 1024  * 4, NULL, 3, NULL);
 
 	Serial.println("Hold button to record.");
 }
