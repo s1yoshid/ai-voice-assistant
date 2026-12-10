@@ -62,7 +62,7 @@ void ws_event_callback(WStype_t type, uint8_t * payload, size_t length)
 		case WStype_CONNECTED:
 			Serial.printf("[WSc] Connected to url: %s\n", payload);
 
-            Serial.println(uxTaskGetStackHighWaterMark(NULL));
+            Serial.printf("[WSc] stack free: %u bytes\n", uxTaskGetStackHighWaterMark(NULL));
 			break;
 		case WStype_TEXT:
 			Serial.printf("[WSc] get text: %s\n", payload);
@@ -140,14 +140,75 @@ void networkTask(void *parameter) {
 	
 				//Return Item
 				vRingbufferReturnItem(buf_handle, (void *)item);
-			} else if (stop_requested) {
+			} else if (stop_requested) { // send text to backend to initiate next steps
 				ws_client.sendTXT("STOP_STREAM");
 				stop_requested = false;
+				Serial.printf("[WSs] stack free: %u bytes\n", uxTaskGetStackHighWaterMark(NULL));
 			}
 		} else {
 			vTaskDelay(pdMS_TO_TICKS(1)); // add delay in case ws not connected so we don't start core
 		}
     }
+}
+
+void recordTask(void *parameter) {
+	while(true) {
+		M5.update();
+
+		if (M5.BtnA.wasPressed())
+		{
+			enableMic();
+			Serial.println("[REC] Started.");
+		}
+
+		if (M5.BtnA.isPressed())
+		{
+			if (calls >= 1 && M5.Mic.isRecording() == 0) {
+				Serial.println("[MIC] queue empty: samples lost");
+				Serial.printf("[MIC] millisecond time: %d\n", millis());
+				Serial.printf("[MIC] call number: %d \n", calls);
+			}
+			if (M5.Mic.record(&recordBuffer[activeBuffer][0], REC_BUFF_SIZE)) {
+				activeBuffer = (activeBuffer + 1) % 3;
+
+				if (++calls >= 3) {
+					// Send an item to ring buffer
+					UBaseType_t res =  xRingbufferSend(buf_handle, recordBuffer[activeBuffer], sizeof(recordBuffer[activeBuffer]), pdMS_TO_TICKS(0));
+					if (res != pdTRUE) {
+						printf("Failed to send item to ring buffer\n");
+					}
+				}
+			}
+		}
+
+		if (M5.BtnA.wasReleased())
+		{
+			while (M5.Mic.isRecording()) vTaskDelay(1); // let queued requests finish
+
+			// on button release, its possible to have 0,1,2 staging buffers worth of data still not in the ring buffer
+			int unsent = (calls < 2) ? calls : 2;
+			// loop over each staging buffer and put it in the ring buffer
+			// make sure to add the staging buffers into the ring buffer in the right order
+			for (int i = 0; i < unsent; i++) {
+				int idx = (activeBuffer - unsent + i + 3) % 3;
+				if (xRingbufferSend(buf_handle, recordBuffer[idx],
+									sizeof(recordBuffer[idx]), 0) != pdTRUE) {
+					printf("Failed to send item to ring buffer\n");
+				}
+			}
+
+			// signal networkTask that recording session is finished
+			stop_requested = true;
+
+			// reset variables for next recording session
+			calls = 0;
+			activeBuffer = 0;
+			Serial.println("[REC] Stopped.");
+			Serial.printf("[REC] stack free: %u bytes\n", uxTaskGetStackHighWaterMark(NULL));
+		}
+
+		vTaskDelay(1); // add delay so cpu can switch off task
+	}
 }
 
 void setup() {
@@ -168,56 +229,11 @@ void setup() {
 
     xTaskCreate(networkTask, "networkTask", 1024  * 6, NULL, 2, NULL);
 
+	xTaskCreate(recordTask, "recordTask", 1024  * 6, NULL, 3, NULL);
+
 	Serial.println("Hold button to record.");
 }
 
 void loop() {
-	M5.update();
-
-	if (M5.BtnA.wasPressed())
-    {
-        enableMic();
-		Serial.println("[REC] Started.");
-    }
-
-	if (M5.BtnA.isPressed())
-    {
-		if (calls >= 1 && M5.Mic.isRecording() == 0) {
-			Serial.println("[MIC] queue empty: samples lost");
-			Serial.printf("[MIC] millisecond time: %d\n", millis());
-			Serial.printf("[MIC] call number: %d \n", calls);
-		}
-		if (M5.Mic.record(&recordBuffer[activeBuffer][0], REC_BUFF_SIZE)) {
-			activeBuffer = (activeBuffer + 1) % 3;
-
-			if (++calls >= 3) {
-				// Send an item to ring buffer
-				UBaseType_t res =  xRingbufferSend(buf_handle, recordBuffer[activeBuffer], sizeof(recordBuffer[activeBuffer]), pdMS_TO_TICKS(0));
-				if (res != pdTRUE) {
-					printf("Failed to send item to ring buffer\n");
-				}
-			}
-		}
-	}
-
-	if (M5.BtnA.wasReleased())
-    {
-		while (M5.Mic.isRecording()) vTaskDelay(1);   // let queued requests finish
-
-		int unsent = (calls < 2) ? calls : 2;
-		for (int i = 0; i < unsent; i++) {
-			int idx = (activeBuffer - unsent + i + 3) % 3;
-			if (xRingbufferSend(buf_handle, recordBuffer[idx],
-								sizeof(recordBuffer[idx]), 0) != pdTRUE) {
-				printf("Failed to send item to ring buffer\n");
-			}
-		}
-
-		stop_requested = true;
-		calls = 0;
-        activeBuffer = 0;
-		Serial.println("[REC] Stopped.");
-	}
-
-	vTaskDelay(1);
+	vTaskDelay(1); // add delay so cpu can switch off task
 }
