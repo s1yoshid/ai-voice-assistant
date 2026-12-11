@@ -14,6 +14,7 @@ const char *WS_SERVER_URL = SECRET_URL;
 
 WebSocketsClient ws_client;
 RingbufHandle_t buf_handle; // global so task can't see a null handle
+RingbufHandle_t buf_handle2; // global so task can't see a null handle
 
 // ─── Audio constants ───────────────────────────────────────────────────────────
 #define SAMPLE_RATE          16000
@@ -26,31 +27,25 @@ RingbufHandle_t buf_handle; // global so task can't see a null handle
 static int16_t recordBuffer[NUM_REC_BUFFS][REC_BUFF_SIZE];
 int activeBuffer = 0;
 int calls = 0;
-// global for signalling network_task to send recording stream stop message
-volatile bool stop_requested = false;
+// global for coordinating recording between tasks
+volatile bool recording, recording_buffer_flushed, recording_stop_requested = false;
 
 void enableMic()
 {
     M5.Speaker.end();
 
     auto mic_cfg = M5.Mic.config();
-    mic_cfg.sample_rate = SAMPLE_RATE;
-    mic_cfg.stereo      = false;
     M5.Mic.config(mic_cfg);
     M5.Mic.begin();
 }
 
-void hexdump(const void *mem, uint32_t len, uint8_t cols = 16) {
-	const uint8_t* src = (const uint8_t*) mem;
-	Serial.printf("\n[HEXDUMP] Address: 0x%08X len: 0x%X (%d)", (ptrdiff_t)src, len, len);
-	for(uint32_t i = 0; i < len; i++) {
-		if(i % cols == 0) {
-			Serial.printf("\n[0x%08X] 0x%08X: ", (ptrdiff_t)src, i);
-		}
-		Serial.printf("%02X ", *src);
-		src++;
-	}
-	Serial.printf("\n");
+void enableSpeaker()
+{
+    M5.Mic.end();
+
+    auto spk_cfg = M5.Speaker.config();
+    M5.Speaker.config(spk_cfg);
+    M5.Speaker.begin();
 }
 
 void ws_event_callback(WStype_t type, uint8_t * payload, size_t length)
@@ -66,16 +61,9 @@ void ws_event_callback(WStype_t type, uint8_t * payload, size_t length)
 			break;
 		case WStype_TEXT:
 			Serial.printf("[WSc] get text: %s\n", payload);
-
-			// send message to server
-			// webSocket.sendTXT("message here");
 			break;
 		case WStype_BIN:
 			Serial.printf("[WSc] get binary length: %u\n", length);
-			hexdump(payload, length);
-
-			// send data to server
-			// webSocket.sendBIN(payload, length);
 			break;
 		case WStype_ERROR:			
             Serial.println("[WSc] error occured.");
@@ -121,12 +109,6 @@ void networkTask(void *parameter) {
 	
 			//Check received item
 			if (item != NULL) {
-				//Print item
-				// for (int i = 0; i < item_size; i++) {
-				// 	printf("%c", item[i]);
-				// }
-				// printf("\n");
-				
 				// send item from ring buffer to server over websocket
 				uint32_t t0 = millis();
 				// static uint32_t sent = 0; // artificial 800 ms stall for websocket used during testing
@@ -140,9 +122,9 @@ void networkTask(void *parameter) {
 	
 				//Return Item
 				vRingbufferReturnItem(buf_handle, (void *)item);
-			} else if (stop_requested) { // send text to backend to initiate next steps
+			} else if (recording_stop_requested) { // send text to backend to initiate next steps
 				ws_client.sendTXT("STOP_STREAM");
-				stop_requested = false;
+				recording_stop_requested = false;
 				Serial.printf("[WSs] stack free: %u bytes\n", uxTaskGetStackHighWaterMark(NULL));
 			}
 		} else {
@@ -153,16 +135,7 @@ void networkTask(void *parameter) {
 
 void recordTask(void *parameter) {
 	while(true) {
-		M5.update();
-
-		if (M5.BtnA.wasPressed())
-		{
-			enableMic();
-			Serial.println("[REC] Started.");
-		}
-
-		if (M5.BtnA.isPressed())
-		{
+		if(recording) { // mid recording session
 			if (calls >= 1 && M5.Mic.isRecording() == 0) {
 				Serial.println("[MIC] queue empty: samples lost");
 				Serial.printf("[MIC] millisecond time: %d\n", millis());
@@ -179,10 +152,7 @@ void recordTask(void *parameter) {
 					}
 				}
 			}
-		}
-
-		if (M5.BtnA.wasReleased())
-		{
+		} else if (!recording && calls > 0) { // recording ended with pending record calls
 			while (M5.Mic.isRecording()) vTaskDelay(1); // let queued requests finish
 
 			// on button release, its possible to have 0,1,2 staging buffers worth of data still not in the ring buffer
@@ -197,17 +167,15 @@ void recordTask(void *parameter) {
 				}
 			}
 
-			// signal networkTask that recording session is finished
-			stop_requested = true;
-
 			// reset variables for next recording session
 			calls = 0;
 			activeBuffer = 0;
-			Serial.println("[REC] Stopped.");
-			Serial.printf("[REC] stack free: %u bytes\n", uxTaskGetStackHighWaterMark(NULL));
+		} else if (!recording_buffer_flushed) { // run this in a separate check in the case we stop holding the button before calls > 0
+			// signal networkTask that recording session is finished
+			recording_buffer_flushed = true;
 		}
-
-		vTaskDelay(1); // add delay so cpu can switch off task
+		
+		vTaskDelay(pdMS_TO_TICKS(1)); // add delay so cpu can switch off task
 	}
 }
 
@@ -221,19 +189,56 @@ void setup() {
 
     Serial.println("Board ID: " + String(int(M5.getBoard())));
 
-	//Create ring buffer
+	//Create record ring buffer
     buf_handle = xRingbufferCreate(32768, RINGBUF_TYPE_NOSPLIT);
     if (buf_handle == NULL) {
-        printf("Failed to create ring buffer\n");
+        printf("Failed to create record ring buffer\n");
+    }
+
+	//Create playback ring buffer
+    buf_handle2 = xRingbufferCreate(32768, RINGBUF_TYPE_NOSPLIT);
+    if (buf_handle2 == NULL) {
+        printf("Failed to create playback ring buffer\n");
     }
 
     xTaskCreate(networkTask, "networkTask", 1024  * 5, NULL, 2, NULL);
 
 	xTaskCreate(recordTask, "recordTask", 1024  * 4, NULL, 3, NULL);
 
+	enableSpeaker(); // default to speaker on startup
+
 	Serial.println("Hold button to record.");
 }
 
 void loop() {
+	// read state updates, and minimize blocking operations as much as possible
+	// otherwise, button state changes may not be captured in a timely manner
+	M5.update();
+
+	// one time setup of mic on recording start
+	if (M5.BtnA.wasPressed()) {
+		enableMic();
+		Serial.println("[PLAY] Stopped.");
+		Serial.println("[REC] Started.");
+		// tell record_task to start
+		recording = true;
+	}
+
+	// mid recording session (do nothing and let record_task handle this)
+
+	// cleanup on end of recording session
+	if (M5.BtnA.wasReleased()) {
+		// tell record_task to cleanup
+		recording = false;
+		recording_buffer_flushed = false;
+		while (!recording_buffer_flushed) vTaskDelay(1); // wait for recordTask to finish cleanup
+		// tell network_task we are done recording (do this before or after mic teardown?)
+		recording_stop_requested = true;
+		Serial.println("[REC] Stopped.");
+
+		enableSpeaker();
+		Serial.println("[PLAY] Started.");
+	}
+
 	vTaskDelay(1); // add delay so cpu can switch off task
 }
