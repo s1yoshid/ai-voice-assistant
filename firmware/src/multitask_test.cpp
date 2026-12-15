@@ -30,6 +30,8 @@ int calls = 0;
 // global for coordinating recording between tasks
 volatile bool recording, recording_buffer_flushed, recording_stop_requested = false;
 
+uint32_t t0 = 0;
+
 void enableMic()
 {
     M5.Speaker.end();
@@ -52,20 +54,30 @@ void ws_event_callback(WStype_t type, uint8_t * payload, size_t length)
 {
     switch(type) {
 		case WStype_DISCONNECTED:
-			Serial.printf("[WSc] Disconnected!\n");
+			Serial.printf("[WSc] Disconnected! time: %u ms\n", millis());
 			break;
 		case WStype_CONNECTED:
 			Serial.printf("[WSc] Connected to url: %s\n", payload);
-
             Serial.printf("[WSc] stack free: %u bytes\n", uxTaskGetStackHighWaterMark(NULL));
 			break;
 		case WStype_TEXT:
 			Serial.printf("[WSc] get text: %s\n", payload);
 			break;
 		case WStype_BIN:
-			Serial.printf("[WSc] get binary length: %u\n", length);
-			break;
-		case WStype_ERROR:			
+			{
+				uint32_t t1 = millis() - t0;
+				Serial.printf("[WSc] received time after last chunk: %u ms\n", t1);
+				Serial.printf("[WSc] get binary length: %u\n", length);
+				// Send an item to ring buffer
+				UBaseType_t res =  xRingbufferSend(buf_handle2, payload, length, pdMS_TO_TICKS(10));
+				if (res != pdTRUE) {
+					printf("Failed to send item to ring buffer\n");
+				}
+				Serial.printf("[WSc] playback ring buffer free size: %u bytes\n", xRingbufferGetCurFreeSize(buf_handle2));
+				t0 = millis();
+				break;
+			}
+		case WStype_ERROR:
             Serial.println("[WSc] error occured.");
 			break;
 		case WStype_FRAGMENT_TEXT_START:
@@ -77,6 +89,18 @@ void ws_event_callback(WStype_t type, uint8_t * payload, size_t length)
 }
 
 void networkTask(void *parameter) {
+	// test purposes
+	WiFi.mode(WIFI_STA);       // make sure the radio is in station mode first
+    WiFi.disconnect(true);
+    delay(100);
+
+    int numSsid = WiFi.scanNetworks();
+    Serial.printf("Scan result: %d\n", numSsid);   // -2 = scan failed, 0 = nothing found
+
+    for (int i = 0; i < numSsid; i++) {
+        Serial.printf("%d) %s  ch %d  %d dBm\n", i, WiFi.SSID(i).c_str(), WiFi.channel(i), WiFi.RSSI(i));
+    }
+
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     Serial.print("Connecting to WiFi");
     while (WiFi.status() != WL_CONNECTED)
@@ -130,6 +154,8 @@ void networkTask(void *parameter) {
 		} else {
 			vTaskDelay(pdMS_TO_TICKS(1)); // add delay in case ws not connected so we don't start core
 		}
+
+		vTaskDelay(pdMS_TO_TICKS(1)); // add delay so cpu can switch off task
     }
 }
 
@@ -196,14 +222,16 @@ void setup() {
     }
 
 	//Create playback ring buffer
-    buf_handle2 = xRingbufferCreate(32768, RINGBUF_TYPE_NOSPLIT);
+    buf_handle2 = xRingbufferCreate((2048 + 8) * 4, RINGBUF_TYPE_NOSPLIT);
     if (buf_handle2 == NULL) {
         printf("Failed to create playback ring buffer\n");
     }
 
-    xTaskCreate(networkTask, "networkTask", 1024  * 5, NULL, 2, NULL);
+    // xTaskCreate(networkTask, "networkTask", 1024  * 6, NULL, 2, NULL);
+	// xTaskCreate(recordTask, "recordTask", 1024  * 6, NULL, 3, NULL);
 
-	xTaskCreate(recordTask, "recordTask", 1024  * 4, NULL, 3, NULL);
+	xTaskCreatePinnedToCore(networkTask, "networkTask", 1024  * 5, NULL, 2, NULL, 1);
+	xTaskCreatePinnedToCore(recordTask, "recordTask", 1024  * 4, NULL, 3, NULL, 1);
 
 	enableSpeaker(); // default to speaker on startup
 
@@ -214,6 +242,35 @@ void loop() {
 	// read state updates, and minimize blocking operations as much as possible
 	// otherwise, button state changes may not be captured in a timely manner
 	M5.update();
+
+	// Playback
+	if (M5.Speaker.isEnabled() && !M5.Speaker.isPlaying()) {
+		static uint32_t lastPrint = 0;
+		if (millis() - lastPrint >= 1000) {
+			lastPrint = millis();
+			Serial.printf("[WiFi] RSSI: %d dBm, heap: %u\n", WiFi.RSSI(), ESP.getFreeHeap());
+		}
+
+		//Receive an item from no-split ring buffer
+		size_t item_size;
+		char *item = (char *)xRingbufferReceive(buf_handle2, &item_size, pdMS_TO_TICKS(10));
+
+		//Check received item
+		if (item != NULL) {
+			M5.Speaker.playRaw((const int16_t *)item, item_size / sizeof(int16_t),
+                               SAMPLE_RATE, false, 1, 0);
+
+            // Return item to ring buffer *after* handing pointer to DMA.
+            // playRaw with stop_current_audio=false queues internally, so the
+            // DMA will keep reading this memory until the chunk finishes.
+            // We must NOT return the item until playback of this chunk is done.
+            // So we wait here (briefly, in loop — not in callback).
+            while (M5.Speaker.isPlaying())
+                vTaskDelay(pdMS_TO_TICKS(1));
+
+            vRingbufferReturnItem(buf_handle2, item);
+		}
+	}
 
 	// one time setup of mic on recording start
 	if (M5.BtnA.wasPressed()) {

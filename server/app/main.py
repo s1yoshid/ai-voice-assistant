@@ -6,6 +6,7 @@ import logging
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
+import datetime
 
 class Settings(BaseSettings):
     llm_base_url: str
@@ -152,11 +153,11 @@ async def websocket_endpoint(websocket: WebSocket):
 
                 if len(final_audio_payload) > 0:
                     # --- INTEGRATE YOUR AI PIPELINE HERE ---
-                    with wave.open("voice_audio.wav", "wb") as w:
-                        w.setnchannels(1)       # mono
-                        w.setsampwidth(2)       # 16-bit samples = 2 bytes
-                        w.setframerate(16000)   # must match your firmware's sample rate
-                        w.writeframes(final_audio_payload)
+                    # with wave.open("voice_audio.wav", "wb") as w:
+                    #     w.setnchannels(1)       # mono
+                    #     w.setsampwidth(2)       # 16-bit samples = 2 bytes
+                    #     w.setframerate(16000)   # must match your firmware's sample rate
+                    #     w.writeframes(final_audio_payload)
                     bio = io.BytesIO()
                     with wave.open(bio, "wb") as w:
                         w.setnchannels(1)       # mono
@@ -187,13 +188,13 @@ async def websocket_endpoint(websocket: WebSocket):
                     for i in range(0, len(final_audio_payload), TARGET_CHUNK_SIZE):
                         chunk = final_audio_payload[i:i + TARGET_CHUNK_SIZE]
 
-                        print(f"Sending back {len(chunk)} bytes of data")
+                        print(f"Sending back {len(chunk)} bytes of data; time: {datetime.datetime.now()}")
         
                         # Send the raw chunk as a binary WebSocket frame
                         await websocket.send_bytes(chunk)
                         
                         # Idk if we need this
-                        await asyncio.sleep(0.072)
+                        await asyncio.sleep(0.064)
                     
                     await websocket.send_text("PLAYBACK_DONE")
                     
