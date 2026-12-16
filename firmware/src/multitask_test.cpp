@@ -258,7 +258,7 @@ void loop() {
 		//Check received item
 		if (item != NULL) {
 			M5.Speaker.playRaw((const int16_t *)item, item_size / sizeof(int16_t),
-                               SAMPLE_RATE, false, 1, 0);
+                               24000, false, 1, 0);
 
             // Return item to ring buffer *after* handing pointer to DMA.
             // playRaw with stop_current_audio=false queues internally, so the

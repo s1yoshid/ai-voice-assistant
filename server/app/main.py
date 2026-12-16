@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     llm_base_url: str
     llm_model: str
     stt_base_url: str
+    tts_base_url: str
+    tts_model: str
+    tts_voice: str
     model_config = SettingsConfigDict(env_file=Path(__file__).parent / ".env")
 
 settings = Settings()
@@ -21,6 +24,8 @@ app = FastAPI()
 client = openai.AsyncOpenAI(base_url=f"{settings.llm_base_url}/v1", api_key="no-key-required")
 
 stt = openai.AsyncOpenAI(base_url=f"{settings.stt_base_url}/v1", api_key="no-key-required")
+
+tts = openai.AsyncOpenAI(base_url=f"{settings.tts_base_url}/v1", api_key="no-key-required")
 
 # Test endpoint to confirm that server can connect to external local LLM hosted on a different laptop
 @app.get("/testllm")
@@ -184,9 +189,23 @@ async def websocket_endpoint(websocket: WebSocket):
                         print(response.output_text)
                     except Exception as e:
                         logging.exception("LLM call failed")
+
+                    try:
+                        response_audio = await tts.audio.speech.create(
+                            model= f"{settings.tts_model}",
+                            voice= f"{settings.tts_voice}",
+                            input=f"{response.output_text}",
+                        )
+                    except Exception as e:
+                        logging.exception("TTS call failed")
+
+                    response_audio_data = response_audio.content
+
+                    if response_audio_data[:4] == b"RIFF":
+                        response_audio_data = wave.open(io.BytesIO(response_audio_data)).readframes(10**9)
                     
-                    for i in range(0, len(final_audio_payload), TARGET_CHUNK_SIZE):
-                        chunk = final_audio_payload[i:i + TARGET_CHUNK_SIZE]
+                    for i in range(0, len(response_audio_data), TARGET_CHUNK_SIZE):
+                        chunk = response_audio_data[i:i + TARGET_CHUNK_SIZE]
 
                         print(f"Sending back {len(chunk)} bytes of data; time: {datetime.datetime.now()}")
         
@@ -194,7 +213,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         await websocket.send_bytes(chunk)
                         
                         # Idk if we need this
-                        await asyncio.sleep(0.064)
+                        await asyncio.sleep(0.0426) #bc we are at 24 kHz right now
                     
                     await websocket.send_text("PLAYBACK_DONE")
                     
