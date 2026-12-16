@@ -23,9 +23,7 @@ app = FastAPI()
 
 client = openai.AsyncOpenAI(base_url=f"{settings.llm_base_url}/v1", api_key="no-key-required")
 
-stt = openai.AsyncOpenAI(base_url=f"{settings.stt_base_url}/v1", api_key="no-key-required")
-
-tts = openai.AsyncOpenAI(base_url=f"{settings.tts_base_url}/v1", api_key="no-key-required")
+audio = openai.AsyncOpenAI(base_url=f"{settings.tts_base_url}/v1", api_key="no-key-required")
 
 # Test endpoint to confirm that server can connect to external local LLM hosted on a different laptop
 @app.get("/testllm")
@@ -170,28 +168,26 @@ async def websocket_endpoint(websocket: WebSocket):
                         w.setframerate(16000)   # must match your firmware's sample rate
                         w.writeframes(final_audio_payload)
                     try:
-                        r = await stt.audio.transcriptions.create(
-                            model="whisper-1",                               # required by the SDK, ignored by whisper.cpp
-                            file=("audio.wav", bio.getvalue(), "audio/wav"),
-                            response_format="text",                          # returns a plain str; "json" gives an object with .text
-                            temperature=0,
+                        r = await audio.audio.transcriptions.create(
+                            model="qwen3-asr",                               # required by the SDK, ignored by whisper.cpp
+                            file=("audio.wav", bio.getvalue(), "audio/wav")
                         )
 
-                        print(r.strip())
+                        print(r.text)
                     except Exception as e:
                         logging.exception("STT call failed")
 
                     try:
                         response = await client.responses.create(
                             model= f"{settings.llm_model}",
-                            input=f"{r.strip()}"
+                            input=f"{r.text}"
                         )
                         print(response.output_text)
                     except Exception as e:
                         logging.exception("LLM call failed")
 
                     try:
-                        response_audio = await tts.audio.speech.create(
+                        response_audio = await audio.audio.speech.create(
                             model= f"{settings.tts_model}",
                             voice= f"{settings.tts_voice}",
                             input=f"{response.output_text}",
