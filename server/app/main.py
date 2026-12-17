@@ -169,7 +169,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         w.writeframes(final_audio_payload)
                     try:
                         r = await audio.audio.transcriptions.create(
-                            model="qwen3-asr",                               # required by the SDK, ignored by whisper.cpp
+                            model="qwen3-asr",
                             file=("audio.wav", bio.getvalue(), "audio/wav")
                         )
 
@@ -180,37 +180,23 @@ async def websocket_endpoint(websocket: WebSocket):
                     try:
                         response = await client.responses.create(
                             model= f"{settings.llm_model}",
-                            input=f"{r.text}"
-                        )
+                            instructions="You are a voice-based AI assistant. All responses should be conversation-like.",
+                            input=f"{r.text}"                        )
                         print(response.output_text)
                     except Exception as e:
                         logging.exception("LLM call failed")
 
-                    try:
-                        response_audio = await audio.audio.speech.create(
-                            model= f"{settings.tts_model}",
-                            voice= f"{settings.tts_voice}",
-                            input=f"{response.output_text}",
-                        )
-                    except Exception as e:
-                        logging.exception("TTS call failed")
+                    async with audio.audio.speech.with_streaming_response.create(
+                        model= f"{settings.tts_model}",
+                        voice= f"{settings.tts_voice}",
+                        input=f"{response.output_text}",
+                        stream_format=f"audio",
+                        response_format=f"pcm") as resp:
+                        async for part in resp.iter_bytes(2048):
+                            print(f"Sending back {len(part)} bytes of data; time: {datetime.datetime.now()}")
+                            await websocket.send_bytes(part)
+                            await asyncio.sleep(0.0426)
 
-                    response_audio_data = response_audio.content
-
-                    if response_audio_data[:4] == b"RIFF":
-                        response_audio_data = wave.open(io.BytesIO(response_audio_data)).readframes(10**9)
-                    
-                    for i in range(0, len(response_audio_data), TARGET_CHUNK_SIZE):
-                        chunk = response_audio_data[i:i + TARGET_CHUNK_SIZE]
-
-                        print(f"Sending back {len(chunk)} bytes of data; time: {datetime.datetime.now()}")
-        
-                        # Send the raw chunk as a binary WebSocket frame
-                        await websocket.send_bytes(chunk)
-                        
-                        # Idk if we need this
-                        await asyncio.sleep(0.0426) #bc we are at 24 kHz right now
-                    
                     await websocket.send_text("PLAYBACK_DONE")
                     
                 # Clear and reset the state instantly for the next interaction

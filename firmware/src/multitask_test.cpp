@@ -94,13 +94,6 @@ void networkTask(void *parameter) {
     WiFi.disconnect(true);
     delay(100);
 
-    int numSsid = WiFi.scanNetworks();
-    Serial.printf("Scan result: %d\n", numSsid);   // -2 = scan failed, 0 = nothing found
-
-    for (int i = 0; i < numSsid; i++) {
-        Serial.printf("%d) %s  ch %d  %d dBm\n", i, WiFi.SSID(i).c_str(), WiFi.channel(i), WiFi.RSSI(i));
-    }
-
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     Serial.print("Connecting to WiFi");
     while (WiFi.status() != WL_CONNECTED)
@@ -245,12 +238,6 @@ void loop() {
 
 	// Playback
 	if (M5.Speaker.isEnabled() && !M5.Speaker.isPlaying()) {
-		static uint32_t lastPrint = 0;
-		if (millis() - lastPrint >= 1000) {
-			lastPrint = millis();
-			Serial.printf("[WiFi] RSSI: %d dBm, heap: %u\n", WiFi.RSSI(), ESP.getFreeHeap());
-		}
-
 		//Receive an item from no-split ring buffer
 		size_t item_size;
 		char *item = (char *)xRingbufferReceive(buf_handle2, &item_size, pdMS_TO_TICKS(10));
